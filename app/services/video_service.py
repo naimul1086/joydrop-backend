@@ -29,41 +29,61 @@ def build_video_ydl_options(
         if fmt == "mp4":
             format_spec = (
                 f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/"
-                f"bestvideo[height<={height}][vcodec^=avc1]+bestaudio[ext=m4a]/"
+                f"bestvideo[height<={height}][vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
                 f"bestvideo[height<={height}]+bestaudio[ext=m4a]/"
                 f"bestvideo[height<={height}]+bestaudio/"
-                f"best[height<={height}][ext=mp4][vcodec!=none]/"
+                f"best[height<={height}][ext=mp4][vcodec!=none][acodec!=none]/"
+                f"best[height<={height}][vcodec!=none][acodec!=none]/"
+                f"best[vcodec!=none][acodec!=none]/"
+                f"bv*[height<={height}]+ba/"
                 f"best[height<={height}][vcodec!=none]/best[vcodec!=none]"
             )
         elif fmt == "webm":
             format_spec = (
                 f"bestvideo[height<={height}][ext=webm]+bestaudio[ext=webm]/"
                 f"bestvideo[height<={height}]+bestaudio/"
-                f"best[height<={height}][ext=webm][vcodec!=none]/"
+                f"best[height<={height}][ext=webm][vcodec!=none][acodec!=none]/"
+                f"best[height<={height}][vcodec!=none][acodec!=none]/"
+                f"best[vcodec!=none][acodec!=none]/"
+                f"bv*[height<={height}]+ba/"
                 f"best[height<={height}][vcodec!=none]/best[vcodec!=none]"
             )
         else:
             format_spec = (
                 f"bestvideo[height<={height}]+bestaudio/"
+                f"best[height<={height}][vcodec!=none][acodec!=none]/"
+                f"best[vcodec!=none][acodec!=none]/"
+                f"bv*[height<={height}]+ba/"
                 f"best[height<={height}][vcodec!=none]/best[vcodec!=none]"
             )
     else:
         if fmt == "mp4":
             format_spec = (
                 "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
-                "bestvideo[vcodec^=avc1]+bestaudio[ext=m4a]/"
+                "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
                 "bestvideo+bestaudio[ext=m4a]/"
                 "bestvideo+bestaudio/"
+                "best[ext=mp4][vcodec!=none][acodec!=none]/"
+                "best[vcodec!=none][acodec!=none]/"
+                "bv*+ba/"
                 "best[ext=mp4][vcodec!=none]/best[vcodec!=none]"
             )
         elif fmt == "webm":
             format_spec = (
                 "bestvideo[ext=webm]+bestaudio[ext=webm]/"
                 "bestvideo+bestaudio/"
+                "best[ext=webm][vcodec!=none][acodec!=none]/"
+                "best[vcodec!=none][acodec!=none]/"
+                "bv*+ba/"
                 "best[ext=webm][vcodec!=none]/best[vcodec!=none]"
             )
         else:
-            format_spec = "bestvideo+bestaudio/best[vcodec!=none]"
+            format_spec = (
+                "bestvideo+bestaudio/"
+                "best[vcodec!=none][acodec!=none]/"
+                "bv*+ba/"
+                "best[vcodec!=none]"
+            )
 
     opts: dict[str, Any] = {
         "format": format_spec,
@@ -82,6 +102,7 @@ def build_video_ydl_options(
         "file_access_retries": 5,
         "concurrent_fragment_downloads": 4,
         "continuedl": True,
+        "remote_components": {"ejs:github"},
     }
 
     if postprocessor_hook is not None:

@@ -19,40 +19,58 @@ class MediaExtractionError(Exception):
 
 def classify_ytdlp_error(raw_error: str) -> tuple[str, int]:
     lower = (raw_error or "").lower()
-    if (
-        "private" in lower
-        or "login" in lower
-        or "sign in" in lower
-        or "cookies" in lower
-        or "authentication" in lower
-    ):
+    if "not a bot" in lower or "confirm you're not a bot" in lower or "confirm you\u2019re not a bot" in lower:
         return (
-            "This media is private or requires authentication and cannot be downloaded.",
+            "YouTube blocked the server IP with a bot verification check. "
+            "Add YouTube cookies on the backend (YTDLP_COOKIES_FILE or YTDLP_COOKIES_B64) or run locally.",
             403,
         )
+    if "private" in lower or "login" in lower or "sign in" in lower or "cookies" in lower or "authentication" in lower:
+        return "This media is private or requires authentication and cannot be downloaded.", 403
     if "429" in lower or "rate limit" in lower or "too many requests" in lower:
-        return (
-            "The source platform is currently rate-limiting requests. Please try again later.",
-            429,
-        )
+        return "The source platform is currently rate-limiting requests. Please try again later.", 429
     if "drm" in lower or "protected" in lower or "widevine" in lower:
         return "This media is DRM-protected and cannot be downloaded.", 403
     if "unsupported url" in lower:
         return "This URL is not supported by the media extractor.", 400
-    if (
-        "unavailable" in lower
-        or "404" in lower
-        or "removed" in lower
-        or "expired" in lower
-        or "not found" in lower
-    ):
+    if "unavailable" in lower or "404" in lower or "removed" in lower or "expired" in lower or "not found" in lower:
         return "This media is unavailable, removed, or the link has expired.", 404
     if "geo" in lower or "country" in lower:
         return "This media is geo-restricted in the server region.", 403
+    if "javascript" in lower or "js runtime" in lower or "ejs" in lower:
+        return "YouTube challenge solver failed on the server. Ensure Deno and yt-dlp[default] are installed.", 500
+    if "requested format is not available" in lower or "no video formats" in lower:
+        return "No compatible media streams were returned for this URL.", 422
     return "Unable to inspect or extract media from this URL.", 422
 
 
-def _build_base_ydl_opts(cookies_file: str = "") -> dict[str, Any]:
+def get_youtube_client_strategies(cookies_file: str = "") -> list[list[str] | None]:
+    if cookies_file:
+        return [None, ["tv", "web"], ["mweb", "web"]]
+    return [None, ["android_vr", "tv"], ["ios", "android"], ["tv_embedded", "web_embedded"]]
+
+
+def apply_youtube_client_args(opts: dict[str, Any], player_clients: list[str] | None) -> dict[str, Any]:
+    updated = dict(opts)
+    updated.setdefault("remote_components", {"ejs:github"})
+    if player_clients:
+        extractor_args = dict(updated.get("extractor_args") or {})
+        yt_args = dict(extractor_args.get("youtube") or {})
+        yt_args["player_client"] = player_clients
+        extractor_args["youtube"] = yt_args
+        updated["extractor_args"] = extractor_args
+    return updated
+
+
+def should_retry_youtube_error(raw_error: str) -> bool:
+    lower = (raw_error or "").lower()
+    permanent_markers = ("unsupported url", "drm", "widevine", "private video", "video unavailable")
+    if any(marker in lower for marker in permanent_markers):
+        return False
+    return True
+
+
+def _build_base_ydl_opts(cookies_file: str = "", player_clients: list[str] | None = None) -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -60,10 +78,11 @@ def _build_base_ydl_opts(cookies_file: str = "") -> dict[str, Any]:
         "noplaylist": True,
         "extract_flat": False,
         "socket_timeout": 20,
+        "remote_components": {"ejs:github"},
     }
     if cookies_file:
         opts["cookiefile"] = cookies_file
-    return opts
+    return apply_youtube_client_args(opts, player_clients)
 
 
 def _extract_available_options(info: dict[str, Any]) -> dict[str, Any]:
@@ -87,19 +106,13 @@ def _extract_available_options(info: dict[str, Any]) -> dict[str, Any]:
 
         if vcodec and vcodec != "none":
             has_video = True
-            rounded_fps = (
-                int(round(float(fps_val)))
-                if isinstance(fps_val, (int, float)) and fps_val > 0
-                else None
-            )
+            rounded_fps = int(round(float(fps_val))) if isinstance(fps_val, (int, float)) and fps_val > 0 else None
             if rounded_fps:
                 all_fps.add(rounded_fps)
             if isinstance(height, int) and height >= 144:
                 heights.add(height)
                 if rounded_fps:
-                    fps_by_height[height] = max(
-                        fps_by_height.get(height, 0), rounded_fps
-                    )
+                    fps_by_height[height] = max(fps_by_height.get(height, 0), rounded_fps)
             if ext in {"mp4", "webm"}:
                 video_exts.add(ext)
 
@@ -109,25 +122,17 @@ def _extract_available_options(info: dict[str, Any]) -> dict[str, Any]:
                 audio_abrs.add(int(round(abr)))
 
     standard_heights = [360, 480, 720, 1080, 1440, 2160]
-    available_heights = sorted(
-        {h for h in heights if h in standard_heights or h >= 360}
-    )
+    available_heights = sorted({h for h in heights if h in standard_heights or h >= 360})
 
     max_fps = max(all_fps) if all_fps else None
     video_qualities = [
         {
             "value": "best",
-            "label": (
-                f"Best available ({max_fps} fps)"
-                if max_fps and max_fps > 30
-                else "Best available"
-            ),
+            "label": f"Best available ({max_fps} fps)" if max_fps and max_fps > 30 else "Best available",
         }
     ]
     for h in available_heights:
-        base_label = (
-            "4K (2160p)" if h == 2160 else ("2K (1440p)" if h == 1440 else f"{h}p")
-        )
+        base_label = "4K (2160p)" if h == 2160 else ("2K (1440p)" if h == 1440 else f"{h}p")
         h_fps = fps_by_height.get(h)
         label = f"{base_label} · {h_fps} fps" if h_fps else base_label
         video_qualities.append({"value": f"{h}p", "label": label})
@@ -188,38 +193,52 @@ def fetch_media_info(url: str, config: dict | None = None) -> dict[str, Any]:
             session_user=config.get("INSTAGRAM_SESSION_USER", ""),
         )
 
-    ydl_opts = _build_base_ydl_opts(cookies_file=config.get("YTDLP_COOKIES_FILE", ""))
+    cookies_file = config.get("YTDLP_COOKIES_FILE", "")
+    strategies: list[list[str] | None] = (
+        get_youtube_client_strategies(cookies_file)
+        if platform_info["platform"] == "youtube"
+        else [None]
+    )
 
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-    except yt_dlp.utils.DownloadError as exc:
-        msg, code = classify_ytdlp_error(str(exc))
-        raise MediaExtractionError(msg, status_code=code) from exc
-    except Exception as exc:
-        logger.warning("Unexpected metadata extraction error: %s", exc)
-        raise MediaExtractionError(
-            "Could not inspect media from the provided URL.", status_code=422
-        ) from exc
+    info = None
+    last_download_err: yt_dlp.utils.DownloadError | None = None
+
+    for idx, player_clients in enumerate(strategies):
+        ydl_opts = _build_base_ydl_opts(cookies_file=cookies_file, player_clients=player_clients)
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+            last_download_err = None
+            break
+        except yt_dlp.utils.DownloadError as exc:
+            last_download_err = exc
+            logger.warning(
+                "yt-dlp info extraction failed (platform=%s, clients=%s): %s",
+                platform_info["platform"],
+                player_clients or "default",
+                exc,
+            )
+            if idx + 1 < len(strategies) and should_retry_youtube_error(str(exc)):
+                continue
+            break
+        except Exception as exc:
+            logger.warning("Unexpected metadata extraction error: %s", exc)
+            raise MediaExtractionError("Could not inspect media from the provided URL.", status_code=422) from exc
+
+    if last_download_err is not None:
+        msg, code = classify_ytdlp_error(str(last_download_err))
+        raise MediaExtractionError(msg, status_code=code) from last_download_err
 
     if not info:
-        raise MediaExtractionError(
-            "No media information was returned for this URL.", status_code=404
-        )
+        raise MediaExtractionError("No media information was returned for this URL.", status_code=404)
 
-    if (
-        "entries" in info
-        and isinstance(info["entries"], list)
-        and info.get("_type") == "playlist"
-    ):
+    if "entries" in info and isinstance(info["entries"], list) and info.get("_type") == "playlist":
         # If caller sent a playlist URL to /info, report first item preview and playlist flag
         entries = [e for e in info["entries"] if e]
         first = entries[0] if entries else {}
         return {
             "title": info.get("title") or first.get("title") or "Media Playlist",
-            "uploader": info.get("uploader")
-            or info.get("channel")
-            or first.get("uploader"),
+            "uploader": info.get("uploader") or info.get("channel") or first.get("uploader"),
             "album": None,
             "platform": platform_info["platform"],
             "platform_name": platform_info["platform_name"],
@@ -258,12 +277,7 @@ def fetch_media_info(url: str, config: dict | None = None) -> dict[str, Any]:
 
     options = _extract_available_options(info)
     title = info.get("title") or (insta_meta or {}).get("title") or "Untitled Media"
-    uploader = (
-        info.get("uploader")
-        or info.get("artist")
-        or info.get("channel")
-        or (insta_meta or {}).get("uploader")
-    )
+    uploader = info.get("uploader") or info.get("artist") or info.get("channel") or (insta_meta or {}).get("uploader")
     thumbnail = info.get("thumbnail") or (insta_meta or {}).get("thumbnail_url")
     duration = info.get("duration") or (insta_meta or {}).get("duration")
 

@@ -11,7 +11,12 @@ import yt_dlp
 from app.extensions import db
 from app.models.download import DownloadJob, utcnow
 from app.services.audio_service import build_audio_ydl_options, execute_audio_download
-from app.services.metadata_service import classify_ytdlp_error
+from app.services.metadata_service import (
+    apply_youtube_client_args,
+    classify_ytdlp_error,
+    get_youtube_client_strategies,
+    should_retry_youtube_error,
+)
 from app.services.video_service import build_video_ydl_options, execute_video_download
 from app.utils.file_manager import (
     get_job_temp_dir,
@@ -22,16 +27,7 @@ from app.utils.file_manager import (
 
 logger = logging.getLogger(__name__)
 
-AUDIO_ONLY_EXTENSIONS = {
-    ".m4a",
-    ".mp3",
-    ".aac",
-    ".opus",
-    ".ogg",
-    ".wav",
-    ".flac",
-    ".wma",
-}
+AUDIO_ONLY_EXTENSIONS = {".m4a", ".mp3", ".aac", ".opus", ".ogg", ".wav", ".flac", ".wma"}
 UNMERGED_STREAM_RE = re.compile(r"\.f\d{2,4}\.", re.IGNORECASE)
 
 
@@ -95,11 +91,7 @@ def _extract_downloaded_specs(file_path: Path, info: dict, media_type: str) -> d
                         codec_lower = (stream.get("codec_name") or "").lower()
                         # Ignore embedded cover-art MJPEG/PNG thumbnails as video streams
                         disposition = stream.get("disposition") or {}
-                        if disposition.get("attached_pic") or codec_lower in {
-                            "mjpeg",
-                            "png",
-                            "webp",
-                        }:
+                        if disposition.get("attached_pic") or codec_lower in {"mjpeg", "png", "webp"}:
                             continue
                         ffprobe_has_video = True
                         if not actual_resolution:
@@ -109,9 +101,7 @@ def _extract_downloaded_specs(file_path: Path, info: dict, media_type: str) -> d
                                 actual_resolution = f"{h}p"
                             elif w and h:
                                 actual_resolution = f"{w}x{h}"
-                            fps = _parse_fps_rate(
-                                stream.get("avg_frame_rate")
-                            ) or _parse_fps_rate(stream.get("r_frame_rate"))
+                            fps = _parse_fps_rate(stream.get("avg_frame_rate")) or _parse_fps_rate(stream.get("r_frame_rate"))
                             vcodec = (stream.get("codec_name") or "").upper() or None
                     elif ctype == "audio" and not acodec:
                         acodec = (stream.get("codec_name") or "").upper() or None
@@ -147,21 +137,14 @@ def _extract_downloaded_specs(file_path: Path, info: dict, media_type: str) -> d
         fps = round(float(info["fps"]), 2)
     if not audio_bitrate_kbps and info.get("abr"):
         audio_bitrate_kbps = int(round(float(info["abr"])))
-    if (
-        not vcodec
-        and info.get("vcodec")
-        and info.get("vcodec") != "none"
-        and media_type == "video"
-    ):
+    if not vcodec and info.get("vcodec") and info.get("vcodec") != "none" and media_type == "video":
         vcodec = str(info["vcodec"]).split(".")[0].upper()
     if not acodec and info.get("acodec") and info.get("acodec") != "none":
         acodec = str(info["acodec"]).split(".")[0].upper()
 
     codec_parts = [c for c in (vcodec, acodec) if c]
     codec_summary = " / ".join(codec_parts) if codec_parts else None
-    has_video_stream = (
-        ffprobe_has_video if ffprobe_checked else bool(vcodec or actual_resolution)
-    )
+    has_video_stream = ffprobe_has_video if ffprobe_checked else bool(vcodec or actual_resolution)
 
     return {
         "actual_resolution": actual_resolution,
@@ -174,39 +157,28 @@ def _extract_downloaded_specs(file_path: Path, info: dict, media_type: str) -> d
     }
 
 
-def _find_output_file(
-    job_dir: Path, preferred_ext: str | None = None, media_type: str = "video"
-) -> Path:
+def _find_output_file(job_dir: Path, preferred_ext: str | None = None, media_type: str = "video") -> Path:
     candidates = [
         p
         for p in job_dir.iterdir()
-        if p.is_file()
-        and not p.name.endswith((".part", ".ytdl", ".tmp", ".webp", ".jpg", ".png"))
+        if p.is_file() and not p.name.endswith((".part", ".ytdl", ".tmp", ".webp", ".jpg", ".png"))
     ]
     if not candidates:
-        part_files = [
-            p for p in job_dir.iterdir() if p.is_file() and p.name.endswith(".part")
-        ]
+        part_files = [p for p in job_dir.iterdir() if p.is_file() and p.name.endswith(".part")]
         if part_files:
             raise ValueError(
                 "Video stream download was interrupted before completion. Please retry."
             )
-        raise FileNotFoundError(
-            "Media conversion completed, but no output file was produced."
-        )
+        raise FileNotFoundError("Media conversion completed, but no output file was produced.")
 
     if media_type == "video":
-        non_audio_candidates = [
-            p for p in candidates if p.suffix.lower() not in AUDIO_ONLY_EXTENSIONS
-        ]
+        non_audio_candidates = [p for p in candidates if p.suffix.lower() not in AUDIO_ONLY_EXTENSIONS]
         if not non_audio_candidates:
             raise ValueError(
                 "Video stream failed to download or merge (only an audio file was produced). "
                 "Check MAX_FILE_SIZE_MB in backend/.env or retry."
             )
-        merged_candidates = [
-            p for p in non_audio_candidates if not UNMERGED_STREAM_RE.search(p.name)
-        ]
+        merged_candidates = [p for p in non_audio_candidates if not UNMERGED_STREAM_RE.search(p.name)]
         pool = merged_candidates or non_audio_candidates
     else:
         pool = candidates
@@ -255,11 +227,7 @@ def run_download_job(app, job_id: str) -> None:
         def progress_hook(data: dict) -> None:
             now = time.monotonic()
             current_job = db.session.get(DownloadJob, job_id)
-            if (
-                not current_job
-                or current_job.cancel_requested
-                or current_job.status == "cancelled"
-            ):
+            if not current_job or current_job.cancel_requested or current_job.status == "cancelled":
                 raise DownloadCancelledError("Download cancelled by user.")
 
             status = data.get("status")
@@ -269,9 +237,7 @@ def run_download_job(app, job_id: str) -> None:
                 speed = data.get("speed")
                 eta = data.get("eta")
 
-                if max_bytes > 0 and (
-                    downloaded > max_bytes or (total and total > max_bytes)
-                ):
+                if max_bytes > 0 and (downloaded > max_bytes or (total and total > max_bytes)):
                     limit_mb = max_bytes // (1024 * 1024)
                     raise ValueError(
                         f"Media exceeds the server file size limit ({limit_mb} MB). "
@@ -299,11 +265,7 @@ def run_download_job(app, job_id: str) -> None:
 
         def postprocessor_hook(data: dict) -> None:
             current_job = db.session.get(DownloadJob, job_id)
-            if (
-                not current_job
-                or current_job.cancel_requested
-                or current_job.status == "cancelled"
-            ):
+            if not current_job or current_job.cancel_requested or current_job.status == "cancelled":
                 raise DownloadCancelledError("Download cancelled by user.")
             current_job.progress = 99.0
             current_job.updated_at = utcnow()
@@ -313,8 +275,14 @@ def run_download_job(app, job_id: str) -> None:
             artwork_embedded = None
             artwork_note = None
 
+            strategies: list[list[str] | None] = (
+                get_youtube_client_strategies(cookies_file)
+                if job.platform == "youtube"
+                else [None]
+            )
+
             if job.media_type == "audio":
-                opts = build_audio_ydl_options(
+                base_opts = build_audio_ydl_options(
                     output_dir=job_dir,
                     fmt=job.format,
                     quality=job.quality,
@@ -323,16 +291,10 @@ def run_download_job(app, job_id: str) -> None:
                     timeout_seconds=timeout_sec,
                     embed_thumbnail=True,
                     cookies_file=cookies_file,
-                )
-                info, artwork_embedded, artwork_note = execute_audio_download(
-                    job.original_url,
-                    opts,
-                    output_dir=job_dir,
-                    fmt=job.format,
-                    embed_thumbnail=True,
+                    postprocessor_hook=postprocessor_hook,
                 )
             else:
-                opts = build_video_ydl_options(
+                base_opts = build_video_ydl_options(
                     output_dir=job_dir,
                     fmt=job.format,
                     quality=job.quality,
@@ -342,16 +304,44 @@ def run_download_job(app, job_id: str) -> None:
                     cookies_file=cookies_file,
                     postprocessor_hook=postprocessor_hook,
                 )
-                info = execute_video_download(job.original_url, opts)
+
+            info = {}
+            for idx, player_clients in enumerate(strategies):
+                attempt_opts = (
+                    base_opts
+                    if player_clients is None
+                    else apply_youtube_client_args(base_opts, player_clients)
+                )
+                try:
+                    if job.media_type == "audio":
+                        info, artwork_embedded, artwork_note = execute_audio_download(
+                            job.original_url,
+                            attempt_opts,
+                            output_dir=job_dir,
+                            fmt=job.format,
+                            embed_thumbnail=True,
+                        )
+                    else:
+                        info = execute_video_download(job.original_url, attempt_opts)
+                    break
+                except yt_dlp.utils.DownloadError as exc:
+                    logger.warning(
+                        "Job %s yt-dlp download failed (platform=%s, clients=%s): %s",
+                        job_id,
+                        job.platform,
+                        player_clients or "default",
+                        exc,
+                    )
+                    if idx + 1 < len(strategies) and should_retry_youtube_error(str(exc)):
+                        continue
+                    raise
 
             # Check cancellation once more before finalizing
             job = db.session.get(DownloadJob, job_id)
             if not job or job.cancel_requested or job.status == "cancelled":
                 raise DownloadCancelledError("Download cancelled by user.")
 
-            output_file = _find_output_file(
-                job_dir, preferred_ext=job.format, media_type=job.media_type
-            )
+            output_file = _find_output_file(job_dir, preferred_ext=job.format, media_type=job.media_type)
             file_size = validate_file_size(output_file, max_bytes)
 
             safe_name = sanitize_filename(output_file.name)
@@ -409,10 +399,6 @@ def run_download_job(app, job_id: str) -> None:
             job = db.session.get(DownloadJob, job_id)
             if job:
                 job.status = "failed"
-                job.error_message = (
-                    str(exc)
-                    if isinstance(exc, (ValueError, FileNotFoundError))
-                    else "Media processing failed."
-                )
+                job.error_message = str(exc) if isinstance(exc, (ValueError, FileNotFoundError)) else "Media processing failed."
                 db.session.commit()
             remove_job_temp_dir(temp_root, job_id)

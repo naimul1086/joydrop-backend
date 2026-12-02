@@ -66,6 +66,7 @@ def build_audio_ydl_options(
         "fragment_retries": 10,
         "file_access_retries": 5,
         "continuedl": True,
+        "remote_components": {"ejs:github"},
     }
 
     if postprocessor_hook is not None:

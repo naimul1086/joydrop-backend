@@ -1,3 +1,4 @@
+import base64
 import os
 from pathlib import Path
 from dotenv import load_dotenv
@@ -22,6 +23,32 @@ def _parse_origins(raw: str | None) -> list[str]:
             "http://localhost:8080",
         ]
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
+def _resolve_cookies_file(base_dir: Path) -> str:
+    explicit_path = os.environ.get("YTDLP_COOKIES_FILE", "").strip()
+    if explicit_path and Path(explicit_path).is_file():
+        return explicit_path
+
+    cookies_text = ""
+    raw_b64 = os.environ.get("YTDLP_COOKIES_B64", "").strip()
+    if raw_b64:
+        try:
+            cookies_text = base64.b64decode(raw_b64).decode("utf-8")
+        except Exception:
+            cookies_text = ""
+    else:
+        raw_content = os.environ.get("YTDLP_COOKIES_CONTENT", "").strip()
+        if raw_content:
+            cookies_text = raw_content.replace("\\n", "\n")
+
+    if cookies_text:
+        target = (base_dir / "storage" / "cookies.txt").resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(cookies_text, encoding="utf-8")
+        return str(target)
+
+    return explicit_path
 
 
 class BaseConfig:
@@ -64,7 +91,7 @@ class BaseConfig:
     SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "").strip()
     SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "").strip()
     INSTAGRAM_SESSION_USER = os.environ.get("INSTAGRAM_SESSION_USER", "").strip()
-    YTDLP_COOKIES_FILE = os.environ.get("YTDLP_COOKIES_FILE", "").strip()
+    YTDLP_COOKIES_FILE = _resolve_cookies_file(BASE_DIR)
 
     # Session & request safeguards
     SESSION_HEADER_NAME = "X-Session-ID"
