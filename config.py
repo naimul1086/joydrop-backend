@@ -25,22 +25,61 @@ def _parse_origins(raw: str | None) -> list[str]:
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
+def _normalize_cookies_text(raw: str) -> str:
+    text = (raw or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return ""
+
+    if text.startswith("["):
+        try:
+            import json
+            items = json.loads(text)
+            if isinstance(items, list):
+                lines = ["# Netscape HTTP Cookie File"]
+                for c in items:
+                    if not isinstance(c, dict) or not c.get("domain") or not c.get("name"):
+                        continue
+                    domain = str(c["domain"])
+                    include_sub = "TRUE" if domain.startswith(".") else "FALSE"
+                    path = str(c.get("path") or "/")
+                    secure = "TRUE" if c.get("secure") else "FALSE"
+                    expiry = str(int(float(c.get("expirationDate") or c.get("expiry") or 0)))
+                    name = str(c["name"])
+                    value = str(c.get("value") or "")
+                    lines.append(f"{domain}\t{include_sub}\t{path}\t{secure}\t{expiry}\t{name}\t{value}")
+                if len(lines) > 1:
+                    return "\n".join(lines) + "\n"
+        except Exception:
+            pass
+
+    first_line = text.splitlines()[0].strip() if text.splitlines() else ""
+    if not first_line.startswith("# Netscape HTTP Cookie File") and not first_line.startswith("# HTTP Cookie File"):
+        text = "# Netscape HTTP Cookie File\n" + text
+
+    return text + "\n"
+
+
 def _resolve_cookies_file(base_dir: Path) -> str:
     explicit_path = os.environ.get("YTDLP_COOKIES_FILE", "").strip()
-    if explicit_path and Path(explicit_path).is_file():
-        return explicit_path
-
     cookies_text = ""
-    raw_b64 = os.environ.get("YTDLP_COOKIES_B64", "").strip()
-    if raw_b64:
+
+    if explicit_path and Path(explicit_path).is_file():
         try:
-            cookies_text = base64.b64decode(raw_b64).decode("utf-8")
+            cookies_text = _normalize_cookies_text(Path(explicit_path).read_text(encoding="utf-8-sig"))
         except Exception:
-            cookies_text = ""
-    else:
-        raw_content = os.environ.get("YTDLP_COOKIES_CONTENT", "").strip()
-        if raw_content:
-            cookies_text = raw_content.replace("\\n", "\n")
+            return explicit_path
+
+    if not cookies_text:
+        raw_b64 = os.environ.get("YTDLP_COOKIES_B64", "").strip()
+        if raw_b64:
+            try:
+                cookies_text = _normalize_cookies_text(base64.b64decode(raw_b64).decode("utf-8-sig"))
+            except Exception:
+                cookies_text = ""
+        else:
+            raw_content = os.environ.get("YTDLP_COOKIES_CONTENT", "").strip()
+            if raw_content:
+                cookies_text = _normalize_cookies_text(raw_content.replace("\\n", "\n"))
 
     if cookies_text:
         target = (base_dir / "storage" / "cookies.txt").resolve()

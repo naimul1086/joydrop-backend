@@ -63,8 +63,17 @@ def fetch_playlist_info(url: str, max_items: int = 100, cookies_file: str = "") 
                 continue
             break
         except Exception as exc:
-            logger.warning("Unexpected playlist extraction error: %s", exc)
-            raise MediaExtractionError("Failed to inspect playlist from the provided URL.", status_code=422) from exc
+            logger.exception("Unexpected playlist extraction error: %s", exc)
+            detail = str(exc).strip()[:180]
+            if isinstance(exc, OSError) or "cookie" in detail.lower() or "netscape" in detail.lower():
+                raise MediaExtractionError(
+                    f"Server cookie/extractor error ({type(exc).__name__}): {detail}",
+                    status_code=500,
+                ) from exc
+            raise MediaExtractionError(
+                f"Failed to inspect playlist ({type(exc).__name__}: {detail or 'unknown error'}).",
+                status_code=422,
+            ) from exc
 
     if last_download_err is not None:
         msg, code = classify_ytdlp_error(str(last_download_err))
